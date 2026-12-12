@@ -17,6 +17,12 @@ name: publish-cpan
 # | `upload` | なし。呼ぶ側の repo の `cpan` 環境の PAUSE の secret | `dist` を curl で PAUSE へ送るだけ。checkout も、CPAN からの取得もしない |
 # | `release` | `contents: write` | `notes` で GitHub Release を作るだけ |
 #
+# **`build` のステップでは `secrets.*` を参照しない。** 呼ぶ側は `secrets: inherit` で呼ぶので、呼ぶ側の
+# repo の secret（PAUSE のもの以外も）がこの workflow へすべて渡る。secret が環境変数や入力として
+# ステップに渡るのは `secrets.*` を参照したときだけなので、参照するのを `upload` の PAUSE_USER /
+# PAUSE_PASSWORD に限れば、依存のコードは secret を読めない。`build` で参照すると、呼ぶ側の secret が
+# CPAN の依存のコードから読める
+#
 # **PAUSE へ送ったものは取り消せない。** PAUSE は同じ名前のファイルを二度受け付けないので、壊れた版を
 # 出したら版を上げるしかない。確かめられることは、すべて `build` で確かめる。
 #
@@ -180,8 +186,12 @@ jobs:
             exit 1
           fi
           # Minilla は Git が追うファイルをすべて入れる。scripts/tagpr/ は minil.toml の
-          # FileGatherer の exclude_match で外しておく
-          if tar -tzf "$tarball" | grep -q '^[^/]*/scripts/tagpr/'; then
+          # FileGatherer の exclude_match で外しておく。
+          # **一覧は先に変数へ取る（#19）。** `tar | grep -q` を `pipefail` の下で `if` に置くと、grep が
+          # 最初の一致で抜けた後の tar の SIGPIPE（141）で条件が偽になり、含むほど素通りする。tar 自体が
+          # 落ちたとき（壊れた tarball）も同じく素通りする。変数への代入なら tar の失敗は `set -e` で落ちる
+          files=$(tar -tzf "$tarball")
+          if grep -q '^[^/]*/scripts/tagpr/' <<<"$files"; then
             echo "::error::$tarball contains scripts/tagpr/; add \"^scripts/\" to exclude_match of [FileGatherer] in minil.toml"
             exit 1
           fi

@@ -5,14 +5,19 @@ name: tagpr-label
 # 今のラベルの版に作り直す。作り直さずにマージすると、ラベルの版ではなく前の版がそのまま出る
 # （タグの版はマージの時点の版のファイルで決まる）。
 #
-# 呼ぶ側は `on: pull_request_target: types: [labeled, unlabeled]` で呼ぶ。
+# 呼ぶ側は `on: pull_request: types: [labeled, unlabeled]` で呼ぶ。
 #
-# - **`pull_request_target` にする。** `pull_request` は、GITHUB_TOKEN が作ったリリース PR では
-#   承認待ちになりうるうえ、checkout が PR のマージ用の ref になり、tagpr は「リリースのブランチの
-#   上ではない」で止まる。`pull_request_target` は既定のブランチの上で走り、人が付けたラベルなら
-#   承認なしで走る（kan/tagpr-scripts-sandbox で確かめた。#3 のコメント）
-# - **ここでは何も checkout しない。** `pull_request_target` で PR の中身を書き込みの権限で
-#   走らせると危ない。起動し直すだけにし、作り直しは tagpr.yml が既定のブランチで行う
+# - **`pull_request_target` にしない（#18）。** GitHub は 2026-12-02 から、public repo の
+#   `pull_request_target` を既定のポリシーで止める（run は `startup_failure`）。許可するポリシーは
+#   repo か organization の単位でしか置けず、個人の repo では取り込み先ごとに設定が要る。
+#   #3 で `pull_request_target` を選んだ理由は、どちらもこの workflow には当たらない
+#   - checkout が PR のマージ用の ref になる: ここでは何も checkout せず、リリースのブランチ
+#     （PR の base）を指定して tagpr.yml を起動し直すだけ
+#   - GITHUB_TOKEN が作った PR では承認待ちになる: 承認待ちになるのは `opened` / `synchronize` /
+#     `reopened` で、人が付けたラベルの `labeled` / `unlabeled` は承認なしで走る
+#     （kan/tagpr-scripts-sandbox で確かめた。#18 のコメント）
+# - **ここでは何も checkout しない。** PR の中身は走らせない。起動し直すだけにし、作り直しは
+#   tagpr.yml がリリースのブランチで行う
 # - **tagpr を直に呼ばず、`workflow_dispatch` で起動し直す。** 呼ぶ側の tagpr.yml の前のジョブ
 #   （クレジットなど）も、手で `gh workflow run` したときと同じく走る。GITHUB_TOKEN の
 #   `workflow_dispatch` は、run を起こせる例外
@@ -30,11 +35,11 @@ jobs:
   rebuild:
     name: Rebuild the release pull request
     # この repo のリリース PR（tagpr.yml と同じく、ラベル `tagpr` があり、ブランチが `tagpr-from-v` で
-    # 始まるもの）だけ。フォークの PR やほかの PR では skip する。`pull_request_target` 以外で
+    # 始まるもの）だけ。フォークの PR やほかの PR では skip する。`pull_request` 以外で
     # 呼ばれたときは skip せず、下のステップで落とす（呼ぶ側の設定の誤りを黙って通さない）
     # 開いているものだけ（マージ済みのリリース PR のラベルを整理しても、マージの run を待たせない）
     if: >-
-      github.event_name != 'pull_request_target' ||
+      github.event_name != 'pull_request' ||
       (github.event.pull_request.state == 'open' &&
        github.event.pull_request.head.repo.full_name == github.repository &&
        startsWith(github.event.pull_request.head.ref, 'tagpr-from-v') &&
@@ -60,8 +65,8 @@ jobs:
           DRAFT: ${{ github.event.pull_request.draft }}
         run: |
           set -euo pipefail
-          if [ "$EVENT" != pull_request_target ]; then
-            echo "::error::call tagpr-label.yml on pull_request_target (types: [labeled, unlabeled]), not $EVENT"
+          if [ "$EVENT" != pull_request ]; then
+            echo "::error::call tagpr-label.yml on pull_request (types: [labeled, unlabeled]), not $EVENT"
             exit 1
           fi
           if [ "$DRAFT" = false ]; then
