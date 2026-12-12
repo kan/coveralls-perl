@@ -20,7 +20,7 @@ permissions: {}
 jobs:
   publish:
     # The same commit as scripts/tagpr/ (the tagpr-subtree job of master.yml checks it)
-    uses: kan/tagpr-scripts/.github/workflows/publish-cpan.yml@9e7ada5d6701b53f66b956ef5abc4290a4e2045f
+    uses: kan/tagpr-scripts/.github/workflows/publish-cpan.yml@be6095beb0c6fe918900c5e1d38f2309e0b94268
     permissions:
       contents: write  # read the repository, create the release
     # The PAUSE credentials are in the `cpan` environment of this repository

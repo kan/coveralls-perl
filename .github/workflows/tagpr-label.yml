@@ -2,10 +2,13 @@ name: tagpr-label
 
 # **Rebuilds the release pull request when a label (`tagpr:major`, say) is added to or removed
 # from it,** by starting `tagpr.yml`. What it does is in `scripts/tagpr/README.md` ("Rebuild the
-# release pull request when its version label changes"). It checks nothing out, so
-# `pull_request_target` runs no code from the pull request.
+# release pull request when its version label changes"). It checks nothing out and runs no code
+# from the pull request.
+#
+# **Do not call it on `pull_request_target`.** GitHub blocks that event in public repositories by
+# default since 2026-12-02 (`startup_failure`), and the shared workflow fails on it (#102).
 on:
-  pull_request_target:
+  pull_request:
     types: [labeled, unlabeled]
 
 permissions: {}
@@ -14,7 +17,7 @@ jobs:
   rebuild:
     # The same tagpr-scripts commit as `tagpr.yml` and `scripts/tagpr/`; `verify-subtree.mjs` in
     # master.yml checks this line too.
-    uses: kan/tagpr-scripts/.github/workflows/tagpr-label.yml@9e7ada5d6701b53f66b956ef5abc4290a4e2045f
+    uses: kan/tagpr-scripts/.github/workflows/tagpr-label.yml@be6095beb0c6fe918900c5e1d38f2309e0b94268
     permissions:
       actions: write        # start the tagpr workflow
       pull-requests: write  # mark the release pull request draft
