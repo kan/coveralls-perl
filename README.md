@@ -6,7 +6,8 @@ The scripts that let [tagpr](https://github.com/Songmu/tagpr) release an npm pac
 which pull this repository in with `git subtree` at `scripts/tagpr/`.
 The Go projects [roji](https://github.com/kan/roji),
 [notify-slack](https://github.com/kan/notify-slack) and [hokora](https://github.com/kan/hokora),
-which have no version file, use only the CHANGELOG part (`--changelog-only`). The Tauri apps
+which have no version file, use only the CHANGELOG part (`--changelog-only`), and release
+with the Go release workflows. The Tauri apps
 [musql](https://github.com/kan/musql) (`--changelog-only --cargo src-tauri`) and
 [pike](https://github.com/kan/pike) (`--cargo src-tauri`, with `package.json` too) also
 bring `Cargo.lock` along. The CPAN module
@@ -17,9 +18,9 @@ version in a Perl module and `META.json`, and releases from `master`. The shell 
 
 | File | Run by | Does |
 |---|---|---|
-| `release-prepare.mjs` | tagpr, as `postVersionCommand` | Turns `## [Unreleased]` into `## [X.Y.Z] - <date in JST>`, adds the version's link definition, and brings `package-lock.json` to the version tagpr put in `package.json` (not with `--changelog-only`) |
+| `release-prepare.mjs` | tagpr, as `postVersionCommand` | Turns `## [Unreleased]` into `## [X.Y.Z] - <date in JST>`, adds the version's link definition, and brings `package-lock.json` to the version tagpr put in `package.json` (not with `--changelog-only`). With `--credits`, replaces `CREDITS` with the one the tagpr workflow generated |
 | `release-notes.mjs` | The publish workflow | Prints one section of `CHANGELOG.md`, to check that it exists before publishing and to use it as the GitHub release notes. Given a tag `vX.Y.Z` it prints `## [X.Y.Z]`; given a pre-release tag (`vX.Y.Z-rc.1`, tagged by hand on `main`) it prints `## [Unreleased]` |
-| `release-tag.mjs` | The npm and CPAN publish workflows, before any dependency is installed | Checks that the tag is `v` + the version of `package.json` (when there is one) and of every `versionFile` of `.tagpr`, and that its commit is on `releaseBranch` of `.tagpr`. Prints `prerelease=`, and `spec=` (`name@version`) when there is a `package.json`, for `$GITHUB_OUTPUT` |
+| `release-tag.mjs` | The npm and CPAN publish workflows and the Go build workflow, before any dependency is installed | Checks that the tag is `v` + the version of `package.json` (when there is one) and of every `versionFile` of `.tagpr`, and that its commit is on `releaseBranch` of `.tagpr`. Prints `prerelease=`, and `spec=` (`name@version`) when there is a `package.json`, for `$GITHUB_OUTPUT` |
 | `release-pending.mjs` | The tagpr workflow, before tagpr | Prints `false` when there is nothing to release (`## [Unreleased]` is empty, and no section is newer than the latest tag), so that tagpr is not run; `true` otherwise |
 | `missed-tags.mjs` | The tagpr workflow, before tagpr | Reads `CHANGELOG.md` to find the versions whose tag was missed, and the version a release pull request's merge commit released, so that the workflow can re-run the run of that merge |
 | `changelog.mjs` | (imported by the others) | How a `CHANGELOG.md` is read and stamped. Written in one place so the release pull request and the publish never disagree. Knows nothing about npm |
@@ -59,6 +60,14 @@ the second one behind). This checks that
 the `version` in its `[package]` table is the proposed one, then rewrites the version line
 of the package's own `[[package]]` entry in `Cargo.lock` (the one without a `source`).
 `cargo` is not run, so nothing is fetched. A `version.workspace = true` is not supported.
+
+`release-prepare.mjs --credits` also replaces `CREDITS` at the root with
+`$TAGPR_ARTIFACT_DIR/CREDITS`, byte for byte. The tagpr workflow makes that file with
+`go-credits` (see "The tagpr workflow"), so nothing here runs dependency code. Without the
+file (the download failed, and `TAGPR_ARTIFACT_DIR` is empty), or with an empty one, it
+fails before it writes anything. It also fails when there is no `CREDITS` at the root:
+tagpr builds the commit of the release pull request from `git diff HEAD`, so an untracked
+new file would not get into it. Commit the first one by hand.
 
 ## What the CHANGELOG has to look like
 
@@ -117,6 +126,9 @@ it fails. It fails when:
   `1.2.4` never gets a tag). That is why the message lists every untagged section, oldest
   first: tag them in that order. With no tags at all (tagpr passes `v0.0.0`) the check is
   skipped, so a repository that released without tags can adopt tagpr.
+- `CHANGELOG.md` already has a section for the version tagpr proposes. With tags this is
+  caught by the check above; without any, it happens when tagpr proposes the version of an
+  old section. Tag the commit that released it, so that tagpr proposes the next version.
 - A file in `versionFile` is not at the version tagpr proposes, or is not a `*.json`, a
   `Cargo.toml`, a `VERSION` or a `*.pm`. A `*.pm` also fails when it sets `$VERSION` on no
   line or on more than one, or in any other form (`$VERSION = eval $VERSION;`,
@@ -197,7 +209,7 @@ jobs:
   ```yaml
   name: tagpr-label
   on:
-    pull_request_target:
+    pull_request:
       types: [labeled, unlabeled]
   permissions: {}
   jobs:
@@ -213,11 +225,16 @@ jobs:
   with `workflow_dispatch` on the release branch, so the release pull request is rebuilt
   at the version its labels ask for and marked ready again. Without it, a release pull
   request merged before a rebuild releases the version it had before the label. It checks
-  nothing out, so `pull_request_target` runs no code from the pull request. It needs no
-  GitHub App: a label added by a member with write access starts the run without the
-  approval that `pull_request` asks for on a pull request made by `GITHUB_TOKEN` (labels
-  from outside collaborators may still wait for approval, depending on the repository's
-  Actions settings).
+  nothing out and runs no code from the pull request. It needs no GitHub App: the approval
+  that `pull_request` asks for on a pull request made by `GITHUB_TOKEN` is for `opened`,
+  `synchronize` and `reopened`; a label added by a member with write access starts the run
+  without it (labels from outside collaborators may still wait for approval, depending on
+  the repository's Actions settings).
+  - **Use `pull_request`, not `pull_request_target`.** Since 2026-12-02 GitHub blocks
+    `pull_request_target` in public repositories by default, and every run ends in
+    `startup_failure` before any job starts, on every pull request that gets a label. A
+    repository that still calls it on `pull_request_target` changes `on:` to
+    `pull_request` when it pulls this version: the workflow fails on any other event.
   - It starts `.github/workflows/tagpr.yml`, so keep that name and its
     `workflow_dispatch:` trigger. A run started by `workflow_dispatch` always runs tagpr,
     even with nothing to release.
@@ -251,6 +268,22 @@ jobs:
     `if: ${{ !cancelled() }}`: the run that tags a merged release pull request does not use
     the artifact, so a failed credits job must not keep it from tagging. When the download
     fails, `TAGPR_ARTIFACT_DIR` is empty, and the wrapper should fail before it writes.
+    Not together with `go-credits`.
+  - `go-credits`: for a Go repository, make `CREDITS` with gocredits and pass it to
+    `postVersionCommand` as `TAGPR_ARTIFACT_DIR/CREDITS` (default `false`). gocredits runs
+    in a job of its own with read access only, from `tools/release/go.mod`
+    (`go tool -modfile=tools/release/go.mod gocredits .`), on the Go of `go.mod`. Write it
+    in with `release-prepare.mjs --credits`:
+
+    ```ini
+    [tagpr]
+    	versionFile = -
+    	postVersionCommand = node scripts/tagpr/release-prepare.mjs --changelog-only --credits
+    ```
+
+    The calling job needs no `needs` and no `if` for it. When gocredits fails, tagpr still
+    runs: the run that tags a merged release pull request does not use `CREDITS`, and a run
+    that rebuilds the release pull request fails in `--credits` and turns it into a draft.
   - `timeout-minutes`: for the tagpr job (default 10).
 - `postVersionCommand` runs on Node 24, the version the tests here run on.
 - Output: `tag`, the tag this run made (or found already made, on a re-run), or empty.
@@ -384,9 +417,10 @@ The release branch does not have to be `main`. Set `releaseBranch` in `.tagpr` a
 
 ### The npm publish workflow
 
-`.github/workflows/publish-npm.yml` here is a reusable workflow that publishes a version
-tag to npm with Trusted Publishing and then creates its GitHub release. Call it from the
-workflow that `tagpr.yml` starts as `release-workflow`:
+`.github/workflows/publish-npm.yml` here is a reusable workflow that stages a version tag
+on npm with Trusted Publishing (`npm stage publish`) and then creates its GitHub release.
+The staged version is not public until a maintainer approves it, with 2FA. Call it from
+the workflow that `tagpr.yml` starts as `release-workflow`:
 
 ```yaml
 name: Publish
@@ -413,30 +447,44 @@ jobs:
   `verify-subtree.mjs` checks this line too.
 - **Keep the name of the calling file.** npm's Trusted Publisher checks the name of the
   calling workflow, not of this one, so the Trusted Publisher stays registered with the
-  repository's own file (`publish.yml`, say). Let it allow direct publishing: with only
-  "npm stage publish" allowed, `npm publish` fails with "403 OIDC permission denied".
+  repository's own file (`publish.yml`, say). Let it allow "npm stage publish" only, not
+  direct publishing, so that nothing from the workflow is public without an approval.
+  Without "npm stage publish" allowed, the stage fails with "403 OIDC permission denied".
+  A Trusted Publisher made for the earlier `npm publish` allows direct publishing only:
+  switch it on npmjs.com before pulling this version.
+- **Approve the staged version to publish it.** The summary of the run shows the stage ID:
+  look at it with `npm stage view <stage ID>` (or `npm stage download <stage ID>`), then
+  `npm stage approve <stage ID>`, which asks for 2FA. `npm stage list <name>` finds the
+  ID too. `npm stage reject <stage ID>` drops it; then delete the GitHub release by hand.
+  The dist-tag (`latest` or `next`) is fixed when it is staged.
 - **Keep the `concurrency` in the calling workflow**, one run per tag that is never
-  cancelled: stopped halfway, a version could be on npm with no release. This workflow
+  cancelled: stopped halfway, a version could be staged on npm with no release. This workflow
   has none of its own, so the two do not deadlock.
 - The jobs are split by what they may do. Dependency code (the install scripts of
   `npm ci`, the checks, the build) runs only in `build`, which can write nothing.
-  `publish` (`id-token: write`) publishes the tarball from `build` with no checkout and no
-  `npm ci`; `release` (`contents: write`) only makes the release.
+  `publish` (`id-token: write`) stages the tarball from `build` with no checkout and no
+  `npm ci`; `release` (`contents: write`) only makes the release, right after the stage
+  (before the approval).
 - `build` runs only on a `refs/tags/v*` ref. Before `npm ci`, it checks that the tag is
   `v` + the version of `package.json` and of every `versionFile` of `.tagpr`, and that the
   tag's commit is on `releaseBranch` of `.tagpr` (`release-tag.mjs`), and that `release-notes.mjs` finds the tag's section of
   `CHANGELOG.md`.
-- **A prerelease (`vX.Y.Z-rc.1`) goes to npm under the dist-tag `next`**, so it does not
+- **A prerelease (`vX.Y.Z-rc.1`) is staged under the dist-tag `next`**, so it does not
   become `latest`, and its GitHub release is marked as a prerelease. `package.json` and
   every `versionFile` of `.tagpr` have to hold that version (`X.Y.Z-rc.1`) on the tagged
   commit, as for any other tag.
 - A version that `npm view` cannot look up for a reason other than E404 (a registry error,
-  say) fails the run instead of being published: whether it is already out is not known.
+  say) fails the run instead of being staged: whether it is already out is not known.
 - The files of `release-files` are attached by their names, so two of them with the same
-  name fail `build`, before anything is published.
-- A version already on npm is not published again, so "Re-run all jobs" goes on to the
-  release. A release that is already there gets the notes, the title and the files again.
-  When only `release` fails, re-run it alone: `gh run rerun <run ID> --failed`.
+  name fail `build`, before anything is published. So does a file that the build did not
+  make: each line is one file (not a glob or a directory).
+- A version already public on npm is not staged again, so "Re-run all jobs" after the
+  approval goes on to the release. A release that is already there gets the notes, the
+  title and the files again.
+- **Before the approval, re-run only the failed jobs: `gh run rerun <run ID> --failed`.**
+  A staged version looks absent to `npm view`, and the workflow cannot list staged
+  versions (`npm stage list` does not take the OIDC token), so "Re-run all jobs" stages it
+  again and the registry refuses it.
 - The release's title is the tag (`vX.Y.Z`), and its text is the tag's section of
   `CHANGELOG.md`.
 - Inputs:
@@ -446,7 +494,7 @@ jobs:
     `TARBALL`. For checks of what is published, such as installing it into a template.
   - `pack-ignore-scripts`: pass `--ignore-scripts` to `npm pack`, to pack the build that
     `check` made instead of building again in `prepare` (default `false`).
-  - `access`: passed to `npm publish --access` (`public` for a public scoped package).
+  - `access`: passed to `npm stage publish --access` (`public` for a public scoped package).
     Not passed when empty.
   - `release-files`: files to attach to the release, one path per line from the root,
     made by `check` (wema's `dist/wema.html`, say).
@@ -521,6 +569,97 @@ jobs:
 - If the repository pins its actions with `actions.lock`, run `gh actions-lock` after
   changing the calling file.
 
+### The Go release workflows
+
+`.github/workflows/build-go.yml` and `.github/workflows/release-go.yml` here are two
+reusable workflows for a Go repository that releases with GoReleaser. `build-go.yml` checks
+a version tag, builds the archives and attests them; `release-go.yml` makes the GitHub
+release from them. They are two so that a job of the repository's own can go before,
+between or after them (roji pushes a Docker image between them and updates a Homebrew
+cask after). Call them from the workflow that `tagpr.yml` starts as `release-workflow`:
+
+```yaml
+name: release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+permissions: {}
+jobs:
+  build:
+    uses: kan/tagpr-scripts/.github/workflows/build-go.yml@<commit SHA>
+    permissions:
+      contents: read
+      id-token: write           # Sigstore signing certificate for attestations
+      attestations: write       # store the build provenance attestation
+      artifact-metadata: write  # storage record for the attested artifacts
+  release:
+    needs: build
+    uses: kan/tagpr-scripts/.github/workflows/release-go.yml@<commit SHA>
+    permissions:
+      contents: write  # create and publish the release
+    with:
+      prerelease: ${{ needs.build.outputs.prerelease }}
+```
+
+- **The repository follows these conventions.** At the root: `go.mod`, `CHANGELOG.md`,
+  `CREDITS` (commit the first one by hand) and the GoReleaser config, with
+  `checksum.name_template: checksums.txt` (GoReleaser's default name has the project and
+  the version in it). GoReleaser and gocredits are `tool`s of
+  `tools/release/go.mod`, a module of their own (in the root `go.mod`, minimal version
+  selection could let their dependencies raise the versions linked into the binary).
+  `CREDITS` is made by the tagpr workflow's `go-credits`.
+- **Call both by the same commit SHA as `tagpr.yml` and `scripts/tagpr/`.**
+  `verify-subtree.mjs` checks these lines too.
+- **Keep the `concurrency` in the calling workflow**, one run per tag that is never
+  cancelled: stopped halfway, a release could be left as a draft. These workflows have
+  none of their own, so the two do not deadlock.
+- `build-go.yml` runs only on a `refs/tags/v*` ref, in two jobs split by what they may do:
+  - `check` (read only) checks that the tag is `vX.Y.Z` on `releaseBranch` of `.tagpr`
+    (`release-tag.mjs`), that `release-notes.mjs` finds its section of `CHANGELOG.md`, and
+    that `CREDITS` is what gocredits makes. The section is uploaded as the artifact
+    `release-notes` before gocredits runs, and becomes the text of the release as it was
+    checked. gocredits, dependency code, runs here and not in the job that can sign.
+  - `build` checks that the running Go is the `toolchain` line of `go.mod` (or its `go`
+    line when there is none; a `go` line of `X.Y` needs a `toolchain` line), runs
+    `goreleaser release --clean --skip=publish` from `tools/release/go.mod` with no token
+    and `GORELEASER_CURRENT_TAG` set to the tag, and attests every archive listed in
+    `dist/checksums.txt`. It uploads those archives, `checksums.txt` and `extra-files` as
+    the artifact `release-dist`, keeping their paths under `dist/`. Download it to `dist`
+    in a job of your own to use them.
+  - Neither job uses a cache, so a cache written by another workflow reaches neither the
+    decision to release nor the binaries.
+- **The attestations are signed by `build-go.yml`.** `gh attestation verify` accepts an
+  attestation signed by a reusable workflow only with `--signer-workflow` or
+  `--signer-repo`, so check them with
+  `gh attestation verify <archive> --repo <owner>/<repo> --signer-workflow kan/tagpr-scripts/.github/workflows/build-go.yml`.
+  Releases made before the switch are signed by the repository's own workflow and are
+  checked without `--signer-workflow`, so a repository's instructions name the version
+  the switch came in.
+- `release-go.yml` makes the release as a draft with the archives listed in
+  `checksums.txt` and `checksums.txt` itself, then publishes it, so that with immutable
+  releases on, nothing is public until every file is on it. It looks at what an earlier
+  attempt left: a draft is made again, and a published release is left alone, so
+  "Re-run all jobs" is safe. When GitHub cannot say whether there is a release (an API
+  error other than "release not found"), it fails instead of guessing. The title is the
+  tag, and the text is the tag's section of `CHANGELOG.md` (`## [Unreleased]` for a
+  pre-release tag) from `release-notes`. It checks nothing out.
+- Outputs of `build-go.yml`: `prerelease` (`true` for a pre-release tag such as
+  `vX.Y.Z-rc.1`, `false` otherwise). Pass it to `release-go.yml`.
+- Inputs of `build-go.yml`:
+  - `extra-files`: more files for `release-dist`, one path per line under `dist/`
+    (roji's `homebrew/Casks/roji.rb`, say). They are not attached to the release.
+  - `timeout-minutes`: for the `build` job (default 30).
+- Inputs of `release-go.yml`:
+  - `prerelease` (required): `true` or `false`, from `build-go.yml`.
+  - `notes-footer`: Markdown added to the end of the release text, with `{version}`
+    replaced by the version without the `v` (installation steps, say).
+- If the repository pins its actions with `actions.lock`, run `gh actions-lock` after
+  changing the calling file.
+
 ## Changing it
 
 **Change this repository, never the copy in `scripts/tagpr/`.** Then, in each repository:
@@ -530,7 +669,8 @@ git subtree pull -S --prefix=scripts/tagpr https://github.com/kan/tagpr-scripts.
 ```
 
 In the same pull request, move every `uses: kan/tagpr-scripts/.github/workflows/<workflow>@<SHA>`
-line (`tagpr.yml`, `tagpr-label.yml`, `publish-npm.yml`, `publish-cpan.yml`) to the commit of this repository just pulled: the `git-subtree-split` line in the
+line (`tagpr.yml`, `tagpr-label.yml`, `publish-npm.yml`, `publish-cpan.yml`, `build-go.yml`,
+`release-go.yml`) to the commit of this repository just pulled: the `git-subtree-split` line in the
 message of the squash commit, or `git ls-remote https://github.com/kan/tagpr-scripts.git main`.
 The squash and merge commits in your repository do not exist here.
 
