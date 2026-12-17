@@ -19,7 +19,7 @@
 | `.tagpr` | tagpr の設定 |
 | `scripts/tagpr/` | kan/tagpr-scripts を `git subtree` で取り込んだもの。**手で編集しない**（下の「バージョンとリリース」） |
 | `Dockerfile` / `docker-compose.yml` | 開発用の Perl コンテナ（公式の `perl:5.44` + cpm）。配布物には入らない（`minil.toml`） |
-| `.github/workflows/` | CI。ubuntu（`master.yml`）/ windows / mac、`actions.lock` の検証、リリース（`tagpr.yml` / `publish.yml`） |
+| `.github/workflows/` | CI。ubuntu（`master.yml`）/ windows / mac、`actions.lock` の検証、リリース（`tagpr.yml` / `tagpr-label.yml` / `publish.yml`） |
 | `.travis.yml` | 旧 CI の名残。ブランチ名に `travis` を含むときしか動かない |
 
 ## 生成物は直接編集しない
@@ -61,8 +61,8 @@
    時間のほとんどを占めるため。JSON::PP と同じ JSON になること（`ascii`）を `t/01_basic.t` の「json_encoder」で
    確かめている。候補を足すときは `cpanfile` にも宣言し、CI で入るようにする（入っていない候補は比べられない）。
    `HTTP::Tiny` で `<endpoint>/api/v1/jobs` へ、JSON を multipart の `json_file` に入れて POST し、
-   結果を標準出力に出す（`json_file_request`）。これは API のドキュメントに書かれた形。1.0.0 まで使って
-   いた form の `json=` も送れてはいたが、ドキュメントには無い。各ファイルには、ファイルのバイト列の
+   結果を標準出力に出す（`json_file_request`）。これは API のドキュメントに書かれた形で、form の `json=` には
+   戻さない（送れはするが、ドキュメントに無い）。各ファイルには、ファイルのバイト列の
    MD5 を `source_digest` として付ける（`blib/` の下のファイルはコピー元のもの）。`source` も残す
    （手動のリポジトリの Coveralls Enterprise が要求するため）。
    **送信に失敗したら `die` する**（`parse_response` が判定する）。`cover` は捕まえないので、終了コードが
