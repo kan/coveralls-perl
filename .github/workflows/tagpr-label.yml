@@ -17,7 +17,7 @@ jobs:
   rebuild:
     # The same tagpr-scripts commit as `tagpr.yml` and `scripts/tagpr/`; `verify-subtree.mjs` in
     # master.yml checks this line too.
-    uses: kan/tagpr-scripts/.github/workflows/tagpr-label.yml@be6095beb0c6fe918900c5e1d38f2309e0b94268
+    uses: kan/tagpr-scripts/.github/workflows/tagpr-label.yml@1565578aea2e9f1edd6c32292d782e267e46cadf
     permissions:
       actions: write        # start the tagpr workflow
       pull-requests: write  # mark the release pull request draft

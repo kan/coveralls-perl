@@ -20,10 +20,14 @@ permissions: {}
 jobs:
   publish:
     # The same commit as scripts/tagpr/ (the tagpr-subtree job of master.yml checks it)
-    uses: kan/tagpr-scripts/.github/workflows/publish-cpan.yml@be6095beb0c6fe918900c5e1d38f2309e0b94268
+    uses: kan/tagpr-scripts/.github/workflows/publish-cpan.yml@1565578aea2e9f1edd6c32292d782e267e46cadf
+    # All four are needed: with one missing, no job starts, and the tag cannot be fixed afterwards
     permissions:
-      contents: write  # read the repository, create the release
-    # The PAUSE credentials are in the `cpan` environment of this repository
+      contents: write           # read the repository, create the release
+      id-token: write           # Sigstore signing certificate for the attestation
+      attestations: write       # store the build provenance attestation
+      artifact-metadata: write  # storage record for the attested tarball
+    # The API token of PAUSE is in the `cpan` environment of this repository
     secrets: inherit
     with:
       test: prove -l t
