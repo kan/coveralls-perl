@@ -1,7 +1,7 @@
 name: build-go
 
 # **Go の取り込み先の release のワークフローから呼ぶ reusable workflow（issue #17）。** バージョンの
-# タグを確かめ、GoReleaser でアーカイブを作って build provenance の attestation を付け、artifact
+# タグを確かめ、GoReleaser か goxz でアーカイブを作って build provenance の attestation を付け、artifact
 # `release-dist` に置く。Release の本文（CHANGELOG の節）は artifact `release-notes` に置く。
 # GitHub Release は作らない（`release-go.yml` が作る）。この repo では動かない
 # （`workflow_call` しか持たない）。呼び方と入力は README の「The Go release workflows」。
@@ -12,10 +12,13 @@ name: build-go
 #
 # 取り込み先に置く前提（規約。入力にしない）:
 #
-# - ルートに `go.mod`、`CHANGELOG.md`、`CREDITS`、`.goreleaser.yaml`（または `.yml`）がある
-# - `.goreleaser.yaml` の `checksum.name_template` は `checksums.txt`（GoReleaser の既定は
-#   `<project>_<version>_checksums.txt` なので、書き換える）
-# - GoReleaser と gocredits は `tools/release/go.mod` の `tool` にある
+# - ルートに `go.mod`、`CHANGELOG.md`、`CREDITS` がある
+# - アーカイブの設定は、次のどちらか 1 つ
+#   - `.goreleaser.yaml`（または `.yml`）。`checksum.name_template` は `checksums.txt`（GoReleaser の
+#     既定は `<project>_<version>_checksums.txt` なので、書き換える）
+#   - `tools/release/goxz.args`。これがあれば goxz で作る（`scripts/tagpr/build-goxz.sh`、#26）。
+#     入力で選ばせず、ファイルで決める。取り込み先の PR の CI が、同じ設定で同じスクリプトを試せる
+# - 使うほう（GoReleaser か goxz）と gocredits は `tools/release/go.mod` の `tool` にある
 # - `CREDITS` はリリース PR が作り直す（共通の tagpr.yml の `go-credits`）
 #
 # **権限ごとにジョブを分ける。**
@@ -23,15 +26,15 @@ name: build-go
 # | ジョブ | 権限 | すること |
 # |---|---|---|
 # | `check` | `contents: read` | タグ、CHANGELOG の節、CREDITS を確かめ、節を `release-notes` に置く。gocredits（依存のコード）はここで走る |
-# | `build` | `contents: read`、`id-token` / `attestations` / `artifact-metadata: write` | GoReleaser でビルドし、attestation を付けて `release-dist` に置く |
+# | `build` | `contents: read`、`id-token` / `attestations` / `artifact-metadata: write` | GoReleaser か goxz でビルドし、attestation を付けて `release-dist` に置く |
 #
 # **attestation の署名元はこの workflow になる**（`kan/tagpr-scripts/.github/workflows/build-go.yml`）。
 # reusable workflow が署名した attestation は、`gh attestation verify` に `--signer-workflow`
 # （か `--signer-repo`）を渡さないと通らない（`--repo` だけでは呼んだ側の repo の workflow を
 # 署名元として求める）。取り込み先は、切り替えた版から検証の手順にこのパスを足す。
 #
-# **防げないこと:** `build` で走る GoReleaser とその依存、`.goreleaser.yaml` の `before.hooks` が
-# `dist/` を書き換えれば、そのアーカイブに attestation が付く。分けて防ぐのは、gocredits が
+# **防げないこと:** `build` で走る GoReleaser（か goxz）とその依存、`.goreleaser.yaml` の
+# `before.hooks` が `dist/` を書き換えれば、そのアーカイブに attestation が付く。分けて防ぐのは、gocredits が
 # 署名の権限を手にすることだけ。
 #
 # **この workflow に `concurrency` を置かない。** 呼ぶ側が `release-${{ github.ref }}` などで
@@ -165,12 +168,28 @@ jobs:
       # 版が変わらない）。token は渡さない。何も publish せず、Release の本文は release-go.yml が
       # CHANGELOG.md から作る。
       #
-      # GORELEASER_CURRENT_TAG にタグを渡す。同じコミットにほかのタグ（hokora の sdk/vX.Y.Z）が
+      # GORELEASER_CURRENT_TAG にタグを渡す。同じコミットにほかのタグ（sdk/vX.Y.Z など）が
       # あっても、版をこのタグにする。ほかの repo では GoReleaser が選ぶタグと同じ
-      - name: Build
+      - name: Build with GoReleaser
+        if: hashFiles('tools/release/goxz.args') == ''
         env:
           GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
         run: go tool -modfile=tools/release/go.mod goreleaser release --clean --skip=publish
+
+      # goxz の版も tools/release/go.mod で固定する。goxz は GoReleaser と違い、作業ツリーに変更が
+      # あっても止まらないので、タグのままのソースから作ったことをここで確かめる
+      - name: Build with goxz
+        if: hashFiles('tools/release/goxz.args') != ''
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          bash scripts/tagpr/build-goxz.sh "$TAG"
+          changes="$(git status --porcelain)"
+          if [ -n "$changes" ]; then
+            echo "::error::the working tree differs from the tag"
+            echo "$changes"
+            exit 1
+          fi
 
       # checksums.txt に全アーカイブが載るので、それぞれが subject になる
       - uses: actions/attest@v4.2.2

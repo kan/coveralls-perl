@@ -16,7 +16,6 @@ import { compareVersions, findSection, githubRepo, releaseDate, unwrapLines, ver
 const prepare = join(import.meta.dirname, '..', 'release-prepare.mjs');
 const notes = join(import.meta.dirname, '..', 'release-notes.mjs');
 const pendingScript = join(import.meta.dirname, '..', 'release-pending.mjs');
-const missedScript = join(import.meta.dirname, '..', 'missed-tags.mjs');
 
 const HEADER = '# Changelog\n\nIntro.\n\n';
 const MINIMAL = `${HEADER}## [Unreleased]\n\n- A.\n`;
@@ -270,7 +269,7 @@ for (const { name, opts, message, args, next, current, repository } of [
       version: '1.2.6',
       changelog: `${HEADER}## [Unreleased]\n\n- C.\n\n## [1.2.5]\n\n- B.\n\n## [1.2.4]\n\n- A.\n`,
     },
-    message: /already has "## \[1\.2\.4\]", "## \[1\.2\.5\]", .*merge commit for 1\.2\.4 first/,
+    message: /already has "## \[1\.2\.4\]", "## \[1\.2\.5\]", .*merge commit for 1\.2\.4 is still waiting/,
     next: 'v1.2.6',
   },
   { name: 'a TAGPR_CURRENT_VERSION that is not vX.Y.Z', opts: {}, message: /TAGPR_CURRENT_VERSION must be vX\.Y\.Z/, current: '' },
@@ -605,52 +604,21 @@ test('pending: fails when CHANGELOG.md is missing', () => {
   assert.equal(r.stdout, '');
 });
 
-// --- missed-tags.mjs ---
-
-/** `missed-tags.mjs <mode>` を、CHANGELOG.md を置いた repo で走らせる */
-const missed = (mode, input, changelog = RELEASED) => runWithInput(missedScript, [mode], input, changelog);
-
-test('missed: untagged prints the sections newer than the latest tag, oldest first', () => {
-  const r = missed('untagged', TAGS.join('\n'), RELEASED.replace('## [1.2.10]', '## [1.3.0]\n\n- New.\n\n## [1.2.11]'));
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout, '1.2.11\n1.3.0\n');
-});
-
-test('missed: untagged prints nothing when every section is tagged', () => {
-  const r = missed('untagged', TAGS.join('\n'));
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout, '');
-});
-
-test('missed: untagged prints nothing when there are no version tags', () => {
-  // タグの無い repo の最初のマージは、打ち損ねと見分けられないので tagpr に任せる
-  const r = missed('untagged', 'refs/tags/1.2.10\nrefs/tags/v1.2.3-rc.1');
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout, '');
-});
-
-/** 終了コード 0 で、標準出力が `out` であることを確かめる */
-function assertPrints(r, out) {
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout, out);
+// --behind: ブランチの先頭でない commit では、タグを打つ run だけを走らせる
+for (const { name, changelog, refs, out, reason } of [
+  { name: 'Unreleased has entries and every section is tagged', changelog: RELEASED.replace('## [Unreleased]\n', '## [Unreleased]\n\n- A.\n'), refs: TAGS, out: 'false', reason: /no longer the tip of its branch/ },
+  { name: 'Unreleased is missing', changelog: `${HEADER}## [1.2.10]\n\n- Old.\n`, refs: TAGS, out: 'false', reason: /no longer the tip of its branch/ },
+  { name: 'a section is newer than the latest tag', changelog: RELEASED.replace('## [1.2.10]', '## [1.2.11]'), refs: TAGS, out: 'true', reason: /"## \[1\.2\.11\]", newer than the latest tag v1\.2\.10/ },
+  // タグの無い repo の、最初のリリース PR のマージの run
+  { name: 'there are no version tags and a section is there', changelog: RELEASED, refs: [], out: 'true', reason: /newer than the latest tag v0\.0\.0/ },
+]) {
+  test(`pending: --behind prints ${out} when ${name}`, () => {
+    const r = runWithInput(pendingScript, ['--behind'], refs.join('\n'), changelog);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, `${out}\n`);
+    assert.match(r.stderr, reason);
+  });
 }
-
-test('missed: latest prints the latest version tag without v', () => {
-  assertPrints(missed('latest', TAGS.join('\n')), '1.2.10\n');
-  assertPrints(missed('latest', 'refs/tags/latest'), '0.0.0\n');
-});
-
-test('missed: newest prints the newest version heading of the CHANGELOG on stdin', () => {
-  const text = `${HEADER}## [Unreleased]\n\n## [1.2.9]\n\n- A.\n\n## [1.2.11] - 2026-01-02\n\n- B.\n\n## [1.2.10]\n`;
-  assertPrints(missed('newest', text), '1.2.11\n');
-  assertPrints(missed('newest', `${HEADER}## [Unreleased]\n`), '');
-});
-
-test('missed: fails on an unknown mode', () => {
-  const r = missed('tag', '');
-  assert.equal(r.status, 1);
-  assert.match(r.stderr, /usage: missed-tags\.mjs/);
-});
 
 // --- release-notes.mjs ---
 
