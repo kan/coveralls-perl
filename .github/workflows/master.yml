@@ -84,10 +84,11 @@ jobs:
             ./Build build
             ./Build test
 
-  # The tarball that publish.yml uploads, made the same way (`minil dist --no-test` in the build job
-  # of the shared publish-cpan.yml, scripts/tagpr/.github/workflows/), so that what goes into the
-  # distribution is checked before a release: scripts/ must stay out (minil.toml). The one
-  # difference is where Perl 5.44 comes from: this job runs in the perl image from Docker Hub, as
+  # The tarball that publish.yml uploads, made the same way (`minil dist --no-test --skip-prepare` in
+  # the build job of the shared publish-cpan.yml, scripts/tagpr/.github/workflows/), so that what goes
+  # into the distribution is checked before a release: scripts/ must stay out (minil.toml), and the
+  # committed README.md, META.json and Build.PL, which go into it as they are, must be up to date. The
+  # one difference is where Perl 5.44 comes from: this job runs in the perl image from Docker Hub, as
   # actions-setup-perl fails with 504 when GitHub throttles anonymous traffic (see oldest-perl);
   # publish-cpan.yml uses actions-setup-perl.
   dist:
@@ -96,7 +97,7 @@ jobs:
       image: perl:5.44
 
     steps:
-      # The whole history, as in publish-cpan.yml: Minilla makes x_contributors from `git log`.
+      # The whole history, as in publish-cpan.yml: Minilla reads `git log`.
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
@@ -104,19 +105,25 @@ jobs:
       # The checkout belongs to another user than the container's root, and Minilla runs git.
       - name: Configure git
         run: git config --system --add safe.directory '*'
-      # Only what `minil dist` needs: Minilla, the markdown_maker of minil.toml, and
-      # Module::Build::Tiny for the Build.PL it runs.
+      # Minilla and the markdown_maker of minil.toml, in the versions of scripts/tagpr/minilla.cpanfile
+      # (the release uses the same file; cpanm looks for it from ./scripts/tagpr), and
+      # Module::Build::Tiny for the Build.PL.
       - name: Install Minilla
-        run: cpanm --quiet --notest Minilla Pod::Markdown::Github Module::Build::Tiny
+        run: |
+            cpanm --quiet --notest --with-develop --installdeps --cpanfile minilla.cpanfile ./scripts/tagpr
+            cpanm --quiet --notest Module::Build::Tiny
       - name: Build the tarball
         run: |
-            minil dist --no-test
+            minil dist --no-test --skip-prepare
             files="$(tar tzf Devel-Cover-Report-Coveralls-*.tar.gz)"
             printf '%s\n' "$files"
             if printf '%s\n' "$files" | grep -q '^[^/]*/scripts/'; then
               echo "the tarball contains scripts/" >&2
               exit 1
             fi
+      # When this fails, run `minil build` and commit the result.
+      - name: Check the files made by Minilla
+        run: perl scripts/tagpr/verify-minil.pl
 
   # The Perl of the development container (Dockerfile) must be the newest version of the perl
   # matrix, the dist container, the docker-compose.yml volume and publish.yml (AGENTS.md, "テスト").

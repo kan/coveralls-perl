@@ -21,7 +21,8 @@
    - マージの run が取り消されてタグが打たれなかったときは、次の tagpr の run がマージの run を
      再実行してタグを打たせる。それでも打たれなかったときだけ、マージコミットの run を手で再実行する
 4. マージすると、tagpr がタグ（`vX.Y.Z`）を打ち、`publish.yml` が起動する。`publish.yml` は
-   テストして tarball を作り、PAUSE へアップロードしてから GitHub Release を作る
+   テストして tarball を作り、attestation を付けて PAUSE へアップロードしてから、tarball を添付した
+   GitHub Release を作る
 5. PAUSE から届く索引のメールを確かめる
 
 **PAUSE へのアップロードは取り消せない。** 同じファイル名は二度と受け付けられないので、壊れた版を
@@ -34,8 +35,10 @@
   無いと tagpr は前の版を 0.0.0 と見て、版のファイルを書き換えられない
 - Settings → Actions → General の「Allow GitHub Actions to create and approve pull requests」を
   有効にする（無いと最初の tagpr の run が 403 で落ちる）
-- Settings → Environments に `cpan` を作り、secret `PAUSE_USER`（PAUSE の ID、`KAN`）と
-  `PAUSE_PASSWORD` を置く。値は 1Password にある
+- Settings → Environments に `cpan` を作り、secret `PAUSE_TOKEN`（PAUSE の API token。PAUSE の ID は
+  `KAN`）を置く。期限は最長 180 日。作り方と、期限が切れたときの直し方は `scripts/tagpr/README.md` の
+  「The CPAN publish workflow」にある。`PAUSE_TOKEN` が無い間は、`PAUSE_USER` と `PAUSE_PASSWORD`
+  （値は 1Password にある）で送られる
 
 ## 1.0.0 について
 

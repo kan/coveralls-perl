@@ -32,7 +32,8 @@
   利用方法や環境変数の説明を直すときは POD を直す
 - **POD、`cpanfile`、`minil.toml` を変えたら、同じ PR で `minil build` を実行し、作り直された
   `README.md` / `META.json` も一緒にコミットする。** リリース PR は `META.json` の版しか変えないので、
-  ここで作り直さないと古いまま配布される。コンテナでは `docker compose run --rm perl minil build`
+  ここで作り直さないと古いまま配布される。作り直し忘れは `master.yml` の `dist` ジョブが落とす
+  （`x_contributors` は比べない）。コンテナでは `docker compose run --rm perl minil build`
 - `Devel-Cover-Report-Coveralls-*/`、`.build/`、`local/`、`blib/` はビルドや依存インストールの産物で、
   `.gitignore` 済み。読んだり編集したりしない
 
@@ -214,7 +215,8 @@ GitHub Release を作る。仕組みと落ちたときの扱いは `scripts/tagp
   取り込む。同じ PR で `tagpr.yml`、`tagpr-label.yml`、`publish.yml` の `uses: kan/tagpr-scripts/...@<SHA>` を、
   squash のコミットの `git-subtree-split` の SHA へ上げる。食い違いは `master.yml` の `tagpr-subtree` ジョブが落とす。
   **この PR はマージコミットでマージする**（squash すると次の subtree pull が壊れる）
-- PAUSE の認証情報は GitHub の `cpan` environment の secret（`PAUSE_USER` / `PAUSE_PASSWORD`）にある。
+- PAUSE の認証情報は GitHub の `cpan` environment の secret `PAUSE_TOKEN`（PAUSE の API token）にある。
+  無い間は `PAUSE_USER` / `PAUSE_PASSWORD` で送られる（`RELEASE.md`）。
   repo のルートに `.pause`（手で PAUSE へ上げていたころの認証情報）があっても、コミットしない（`.gitignore` 済み）
 
 ## 運用

@@ -14,13 +14,19 @@ name: publish-cpan
 # | ジョブ | 権限 | すること |
 # |---|---|---|
 # | `build` | `contents: read` | 検査、テスト、`minil dist`。リリースノート（`notes`）と tarball（`dist`）を artifact に置く |
+# | `attest` | `id-token` / `attestations` / `artifact-metadata: write` | `dist` の tarball に build provenance の attestation を付けるだけ。checkout しない |
 # | `upload` | なし。呼ぶ側の repo の `cpan` 環境の PAUSE の secret | `dist` を curl で PAUSE へ送るだけ。checkout も、CPAN からの取得もしない |
-# | `release` | `contents: write` | `notes` で GitHub Release を作るだけ |
+# | `release` | `contents: write` | `notes` を本文にし、`dist` の tarball を添付して GitHub Release を作るだけ |
+#
+# **attestation の署名元はこの workflow になる**（`kan/tagpr-scripts/.github/workflows/publish-cpan.yml`）。
+# 利用者は `gh attestation verify` に `--signer-workflow` を付けて確かめる（README）ので、このファイルの
+# 名前を変えない。`attest` を分けて防ぐのは、依存のコードが署名の権限を使うことだけ。`build` で
+# tarball を書き換えられれば、書き換えられた tarball に attestation が付く
 #
 # **`build` のステップでは `secrets.*` を参照しない。** 呼ぶ側は `secrets: inherit` で呼ぶので、呼ぶ側の
 # repo の secret（PAUSE のもの以外も）がこの workflow へすべて渡る。secret が環境変数や入力として
-# ステップに渡るのは `secrets.*` を参照したときだけなので、参照するのを `upload` の PAUSE_USER /
-# PAUSE_PASSWORD に限れば、依存のコードは secret を読めない。`build` で参照すると、呼ぶ側の secret が
+# ステップに渡るのは `secrets.*` を参照したときだけなので、参照するのを `upload` の PAUSE_TOKEN /
+# PAUSE_USER / PAUSE_PASSWORD に限れば、依存のコードは secret を読めない。`build` で参照すると、呼ぶ側の secret が
 # CPAN の依存のコードから読める
 #
 # **PAUSE へ送ったものは取り消せない。** PAUSE は同じ名前のファイルを二度受け付けないので、壊れた版を
@@ -36,7 +42,7 @@ on:
         type: string
         default: prove -lr t
       cpanm-modules:
-        description: Minilla と Pod::Markdown::Github のほかに cpanm で入れるモジュール（空白区切り。minil.toml の module_maker が Module::Build::Tiny なら、それ）
+        description: Minilla のほかに cpanm で入れるモジュール（空白区切り。minil.toml の module_maker が Module::Build::Tiny なら、それ）
         type: string
         default: ''
       perl-version:
@@ -53,7 +59,7 @@ permissions: {}
 jobs:
   build:
     name: Build and check
-    # **タグのときだけ動かす。** `workflow_dispatch` はブランチでも起動できる（後の 2 つは `needs` で止まる）
+    # **タグのときだけ動かす。** `workflow_dispatch` はブランチでも起動できる（後の 3 つは `needs` で止まる）
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
@@ -62,8 +68,7 @@ jobs:
     outputs:
       tarball: ${{ steps.dist.outputs.tarball }}
     steps:
-      # 履歴ごと取る。Minilla は META.json の x_contributors を `git log` から作るので、浅い clone では
-      # 空の一覧で出てしまう。タグがリリースのブランチの上にあるかも、履歴から確かめる
+      # 履歴ごと取る。タグがリリースのブランチの上にあるかを、履歴から確かめる
       - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
@@ -148,8 +153,11 @@ jobs:
         with:
           perl-version: ${{ inputs.perl-version }}
 
-      # テストの依存と、`minil dist` の依存（Minilla と、minil.toml の markdown_maker）。develop の
-      # 依存のほかのもの（author tests 用）は入れない
+      # テストの依存と、Minilla。Minilla の版は minilla.cpanfile が決める。develop の依存（author tests
+      # 用や、minil.toml の markdown_maker）は入れない。
+      #
+      # `--cpanfile` は、cpanm が最後の引数のディレクトリへ移ってから読む。repo のルートからのパスを
+      # 渡すと見つからず、"Configuring ... failed" で落ちる。`./` が無いとモジュール名として扱われる
       - name: Install dependencies
         env:
           CPANM_MODULES: ${{ inputs.cpanm-modules }}
@@ -157,7 +165,10 @@ jobs:
           set -euo pipefail
           read -ra extra <<<"$CPANM_MODULES"
           cpanm --quiet --notest --installdeps --with-configure .
-          cpanm --quiet --notest Minilla Pod::Markdown::Github "${extra[@]}"
+          cpanm --quiet --notest --installdeps --cpanfile minilla.cpanfile ./scripts/tagpr
+          if [ "${#extra[@]}" -gt 0 ]; then
+            cpanm --quiet --notest "${extra[@]}"
+          fi
 
       # 入力は呼ぶ側の workflow のファイルに書いたものなので、式で `run:` に埋めず、環境変数で渡す
       - name: Test
@@ -167,6 +178,11 @@ jobs:
 
       # 取り込み先の CI（pull request で走る dist のジョブ）も同じ形で tarball を作り、リリース PR の
       # 段階で確かめる。
+      #
+      # **`--skip-prepare`: コミットされた README.md / META.json / Build.PL をそのまま入れる（#25）。**
+      # PR でレビューしたものが配布物になる。Minilla が補うのは META.json の `provides` と
+      # `release_status` だけ。元のファイルより古いままでもここでは分からないので、取り込み先の PR の CI が
+      # `scripts/tagpr/verify-minil.pl` で確かめる（README）。
       #
       # `--no-test`: テストは上で走らせた。`minil dist` は xt/ の author tests（綴り、ネットワーク越しの
       # PAUSE の権限など）も走らせるが、それはリリースを止める理由にしない。
@@ -179,7 +195,7 @@ jobs:
           set -euo pipefail
           name="$(node -p 'require("./META.json").name')"
           tarball="$name-${TAG#v}.tar.gz"
-          minil dist --no-test
+          minil dist --no-test --skip-prepare
           if [ ! -f "$tarball" ]; then
             echo "::error::minil dist did not make $tarball"
             ls -- *.tar.gz >&2 || true
@@ -207,9 +223,43 @@ jobs:
           retention-days: 7
           overwrite: true
 
+  # **PAUSE へ送る前に置く。** 送ったものは取り消せないので、署名できなかった版を送らない
+  attest:
+    name: Attest the tarball
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write           # attestation の署名に使う Sigstore の証明書
+      attestations: write       # build provenance の attestation の保存
+      artifact-metadata: write  # attestation を付けた成果物の記録
+    steps:
+      # checkout しない。依存のコードも、取り込み先のコードも走らせない。
+      #
+      # **`build` が渡す名前は、依存のコードが書き換えられる。** `../` や glob、改行があると、tarball で
+      # ないファイルに署名し、Release に添付しうる。後のジョブもこのジョブの成功を待つので、ここで
+      # 1 回だけ確かめる
+      - name: Check the name of the tarball
+        env:
+          TAG: ${{ github.ref_name }}
+          TARBALL: ${{ needs.build.outputs.tarball }}
+        run: |
+          name="${TARBALL%"-${TAG#v}.tar.gz"}"
+          if [ "$name" = "$TARBALL" ] || [[ ! "$name" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]]; then
+            printf '::error::%q is not the name of a tarball of %s\n' "$TARBALL" "$TAG"
+            exit 1
+          fi
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: dist
+          path: ${{ runner.temp }}/dist
+      - uses: actions/attest@v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/dist/${{ needs.build.outputs.tarball }}
+
   upload:
     name: Upload to PAUSE
-    needs: build
+    needs: [build, attest]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # **PAUSE の認証情報は、呼ぶ側の repo の `cpan` 環境に置く**（repo の secret にしない。このジョブ
@@ -223,13 +273,20 @@ jobs:
           name: dist
           path: ${{ runner.temp }}/dist
 
-      # CPAN::Uploader が送るのと同じフォーム（lib/CPAN/Uploader.pm の `_upload`）。それと同じく、HTTP の
-      # エラーで落とし、ほかは受け付けられたとみなす。PAUSE はその後で index し、結果をメールで送る。
+      # **`PAUSE_TOKEN` があれば API で、無ければパスワードで送る（#23）。** API token の権限はアップロード
+      # だけで、個別に失効できる。どちらでも、PAUSE は受け付けた後で index し、結果をメールで送る。
       #
-      # 認証情報はコマンドラインではなく curl の設定ファイルで渡す（`ps` に出ないように）。値は引用符で
-      # 囲み、`\` と `"` を逃がすので、どんなパスワードでも通る。PAUSE ID は PAUSE と同じく大文字にする
+      # 認証情報はコマンドラインではなく curl の設定ファイルで渡す（`ps` に出ないように）。
+      #
+      # - **API**（andk/pause の `lib/pause_2026/PAUSE/API/`）: 成功は 200 と `{"result": ...}`、失敗は
+      #   `{"error": ...}`。期限切れ、失効、誤りの token は、どれも 400 の `Invalid token` になる。
+      #   200 でも `result` が無ければ落とす（API でないページが返ったのを、送れたと読まないため）
+      # - **パスワード**: CPAN::Uploader が送るのと同じフォーム（lib/CPAN/Uploader.pm の `_upload`）。
+      #   それと同じく、HTTP のエラーで落とし、ほかは受け付けられたとみなす。値は引用符で囲み、`\` と
+      #   `"` を逃がすので、どんなパスワードでも通る。PAUSE ID は PAUSE と同じく大文字にする
       - name: Upload to PAUSE
         env:
+          PAUSE_TOKEN: ${{ secrets.PAUSE_TOKEN }}
           PAUSE_USER: ${{ secrets.PAUSE_USER }}
           PAUSE_PASSWORD: ${{ secrets.PAUSE_PASSWORD }}
           TARBALL: ${{ needs.build.outputs.tarball }}
@@ -240,17 +297,52 @@ jobs:
             echo "::error::The artifact has no $TARBALL"
             exit 1
           fi
+          config="$RUNNER_TEMP/curl-pause.conf"
+          response="$RUNNER_TEMP/pause-response"
+          trap 'rm -f -- "$config"' EXIT
+
+          if [ -n "$PAUSE_TOKEN" ]; then
+            # token は `<PAUSE ID>:<token の ID>:<値>`。貼り付けで改行などが入ると、設定ファイルが壊れる
+            unsafe='[[:space:]"\]'
+            if [[ "$PAUSE_TOKEN" =~ $unsafe ]]; then
+              echo "::error::PAUSE_TOKEN has a space, a line break, a quote or a backslash in it. Set it again, exactly as PAUSE showed it"
+              exit 1
+            fi
+            (umask 077 && printf 'header = "Authorization: Bearer %s"\n' "$PAUSE_TOKEN" > "$config")
+            : > "$response"
+            if ! status=$(curl --silent --show-error --output "$response" --write-out '%{http_code}' \
+              --config "$config" -F "file=@$tarball" https://pause.perl.org/api/upload); then
+              echo "::error::The request to PAUSE failed, so it is not known whether $TARBALL arrived. Re-run this job: PAUSE answers 409 if it did"
+              exit 1
+            fi
+            if [ "$status" = 200 ] && jq -e '.result and (.error | not)' "$response" >/dev/null 2>&1; then
+              echo "PAUSE accepted $TARBALL"
+              exit 0
+            fi
+            # JSON でなければ PAUSE の内部のエラーのページ。長く、後ろに受けた要求のヘッダーも載るので、
+            # タグを除いた先頭だけを出す
+            echo "PAUSE answered $status:" >&2
+            jq -c . "$response" >&2 2>/dev/null \
+              || sed -e '/<style/,/<\/style>/d' -e '/<script/,/<\/script>/d' -e 's/<[^>]*>//g' -- "$response" \
+                | awk 'NF && n++ < 40' >&2 || true
+            if [ "$status" = 409 ]; then
+              echo "::error::PAUSE already has $TARBALL. If an earlier attempt of this run sent it, create the GitHub release by hand (README, \"The CPAN publish workflow\"). Otherwise release a new version"
+            elif grep -q 'Invalid token' -- "$response"; then
+              echo "::error::PAUSE refused PAUSE_TOKEN: it has expired (180 days at most), was revoked or is wrong. Make a new one at https://pause.perl.org/pause/authenquery?ACTION=new_token, set it in the cpan environment of $GITHUB_REPOSITORY, and run: gh run rerun $GITHUB_RUN_ID --failed"
+            else
+              echo "::error::PAUSE did not accept $TARBALL (HTTP $status)"
+            fi
+            exit 1
+          fi
+
           if [ -z "$PAUSE_USER" ] || [ -z "$PAUSE_PASSWORD" ]; then
-            echo "::error::PAUSE_USER or PAUSE_PASSWORD is not set in the cpan environment of ${GITHUB_REPOSITORY}"
+            echo "::error::Neither PAUSE_TOKEN nor both PAUSE_USER and PAUSE_PASSWORD are set in the cpan environment of ${GITHUB_REPOSITORY}"
             exit 1
           fi
           user="${PAUSE_USER^^}"
           credentials="$user:$PAUSE_PASSWORD"
           credentials="${credentials//\\/\\\\}"
           credentials="${credentials//\"/\\\"}"
-          config="$RUNNER_TEMP/curl-pause.conf"
-          response="$RUNNER_TEMP/pause-response.html"
-          trap 'rm -f -- "$config"' EXIT
           (umask 077 && printf 'user = "%s"\n' "$credentials" > "$config")
           # HTTP のエラーなら、PAUSE の返した内容を出す（やみくもに送り直せないため）
           if ! curl --fail-with-body --silent --show-error --output "$response" \
@@ -270,7 +362,7 @@ jobs:
     name: Create the GitHub release
     # **PAUSE へ送った後に置く。** 逆にすると、送るのに失敗した版の Release が残る。ここだけ落ちたら
     # `gh run rerun <run ID> --failed` でこのジョブだけをやり直す
-    needs: upload
+    needs: [build, upload]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -280,9 +372,17 @@ jobs:
         with:
           name: notes
           path: ${{ runner.temp }}/notes
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: dist
+          path: ${{ runner.temp }}/dist
+      # 添付があると、gh は draft で作って添付してから公開する。添付に失敗した Release は公開されない
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" --title "$TAG" --verify-tag --notes-file "$RUNNER_TEMP/notes/release-notes.md"
+          TARBALL: ${{ needs.build.outputs.tarball }}
+        run: >-
+          gh release create "$TAG" "$RUNNER_TEMP/dist/$TARBALL"
+          --title "$TAG" --verify-tag --notes-file "$RUNNER_TEMP/notes/release-notes.md"
