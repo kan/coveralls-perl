@@ -20,17 +20,29 @@
  * （`v1.2.3-rc.1`）やほかの接頭辞（hokora の `sdk/v1.2.3`、`tagPrefix`）は数えない。数えないタグが
  * あっても、最新のタグが古く見えるだけで、`true`（tagpr を走らせる）の側に倒れる。版のタグが
  * 1 つも無ければ、版の節が 1 つでもあると `true` になる（タグの無い repo の最初のマージの run）。
+ *
+ * **`--behind` は、checkout した commit がもうブランチの先頭でないときに付ける（#27）。** 最新のタグより
+ * 新しい版の節があるとき（マージの run がタグを打つ）だけ `true` にし、`## [Unreleased]` は見ない。
+ * 古い commit からリリース PR を作り直すと、新しい push の変更を元に戻す PR になりうる。
  */
 import { readFileSync } from 'node:fs';
+import { parseArgs } from 'node:util';
 import { ReleaseError, changelogPath, findSection, latestVersion, readRootFile, untaggedVersions } from './changelog.mjs';
 
 /**
  * 出すものがあるかと、その理由
  * @param {string} text CHANGELOG.md の中身
  * @param {string} latest 最新のタグの版
+ * @param {boolean} behind この commit がもうブランチの先頭でない
  * @returns {{ pending: boolean, reason: string }}
  */
-function releasePending(text, latest) {
+function releasePending(text, latest, behind) {
+  if (behind && untaggedVersions(text, latest).length === 0) {
+    return {
+      pending: false,
+      reason: `this commit is no longer the tip of its branch, and no section of CHANGELOG.md is newer than the latest tag v${latest}: left to the run of the newer commit`,
+    };
+  }
   let unreleased;
   try {
     unreleased = findSection(text, 'Unreleased');
@@ -51,7 +63,8 @@ function releasePending(text, latest) {
 }
 
 try {
-  const { pending, reason } = releasePending(readRootFile(changelogPath), latestVersion(readFileSync(0, 'utf8')));
+  const { behind = false } = parseArgs({ options: { behind: { type: 'boolean' } } }).values;
+  const { pending, reason } = releasePending(readRootFile(changelogPath), latestVersion(readFileSync(0, 'utf8')), behind);
   console.error(reason);
   console.log(String(pending));
 } catch (e) {

@@ -21,12 +21,14 @@ version in a Perl module and `META.json`, and releases from `master`. The shell 
 | `release-prepare.mjs` | tagpr, as `postVersionCommand` | Turns `## [Unreleased]` into `## [X.Y.Z] - <date in JST>`, adds the version's link definition, and brings `package-lock.json` to the version tagpr put in `package.json` (not with `--changelog-only`). With `--credits`, replaces `CREDITS` with the one the tagpr workflow generated |
 | `release-notes.mjs` | The publish workflow | Prints one section of `CHANGELOG.md`, to check that it exists before publishing and to use it as the GitHub release notes. Given a tag `vX.Y.Z` it prints `## [X.Y.Z]`; given a pre-release tag (`vX.Y.Z-rc.1`, tagged by hand on `main`) it prints `## [Unreleased]` |
 | `release-tag.mjs` | The npm and CPAN publish workflows and the Go build workflow, before any dependency is installed | Checks that the tag is `v` + the version of `package.json` (when there is one) and of every `versionFile` of `.tagpr`, and that its commit is on `releaseBranch` of `.tagpr`. Prints `prerelease=`, and `spec=` (`name@version`) when there is a `package.json`, for `$GITHUB_OUTPUT` |
-| `release-pending.mjs` | The tagpr workflow, before tagpr | Prints `false` when there is nothing to release (`## [Unreleased]` is empty, and no section is newer than the latest tag), so that tagpr is not run; `true` otherwise |
-| `missed-tags.mjs` | The tagpr workflow, before tagpr | Reads `CHANGELOG.md` to find the versions whose tag was missed, and the version a release pull request's merge commit released, so that the workflow can re-run the run of that merge |
+| `release-pending.mjs` | The tagpr workflow, before tagpr | Prints `false` when there is nothing to release (`## [Unreleased]` is empty, and no section is newer than the latest tag), so that tagpr is not run; `true` otherwise. With `--behind` (the commit is no longer the tip of its branch), `true` only when a section is newer than the latest tag |
 | `changelog.mjs` | (imported by the others) | How a `CHANGELOG.md` is read and stamped. Written in one place so the release pull request and the publish never disagree. Knows nothing about npm |
 | `npm-lock.mjs` | (imported by `release-prepare.mjs`) | The `package.json` / `package-lock.json` part |
 | `cargo-lock.mjs` | (imported by `release-prepare.mjs`) | The `Cargo.toml` / `Cargo.lock` part, with `--cargo <dir>` |
 | `version-files.mjs` | (imported by `release-prepare.mjs`) | Checks that every `versionFile` in `.tagpr` is at the proposed version |
+| `build-goxz.sh` | The Go build workflow, and the CI of pull requests of a Go repository that builds with goxz | Makes the release archives and `checksums.txt` in `dist/`, from `tools/release/goxz.args` |
+| `verify-minil.pl` | The CI of pull requests of a CPAN module | Checks that the committed `README.md`, `META.json` and `Build.PL` are what `minil build` makes. In Perl, for the `perl` container that has no Node |
+| `minilla.cpanfile` | `cpanm`, in the CPAN publish workflow and that CI | The version of Minilla |
 
 **Only Node's built-in modules.** The tagpr job holds a token that can push to the
 repository, so it runs no dependency code: no `npm ci`, nothing fetched at run time. That
@@ -107,11 +109,10 @@ it fails. It fails when:
 - **A version section newer than the latest tag is already there** (the latest tag is
   `TAGPR_CURRENT_VERSION`, which tagpr passes along with `TAGPR_NEXT_VERSION`). tagpr
   rebuilds the release pull request from the release branch every time, so this means a release pull request
-  was merged and its tag was never made — usually because the tagpr run of the merge
-  commit was cancelled by a later push, or because the tag was deleted to be made again.
-  The tagpr workflow re-runs a cancelled run of the merge before it runs tagpr (see "A
-  missed tag is made by re-running the run of its merge" below), so this fails only when
-  that could not be done. Then re-run the run of the merge commit (or push the tag again, annotated:
+  was merged and its tag was never made: the tagpr run of the merge commit is still
+  waiting behind this one, was cancelled by hand or failed, or the tag was deleted to be
+  made again. A run that is still waiting makes the tag by itself (see "Runs wait in a
+  queue" below). Otherwise re-run the run of the merge commit (or push the tag again, annotated:
   `git tag -a -m "Release vX.Y.Z" vX.Y.Z <commit>`).
   Merging a new release pull request would tag a
   later commit with changes the CHANGELOG does not list.
@@ -236,13 +237,11 @@ jobs:
     repository that still calls it on `pull_request_target` changes `on:` to
     `pull_request` when it pulls this version: the workflow fails on any other event.
   - It starts `.github/workflows/tagpr.yml`, so keep that name and its
-    `workflow_dispatch:` trigger. A run started by `workflow_dispatch` always runs tagpr,
-    even with nothing to release.
+    `workflow_dispatch:` trigger. A run started by `workflow_dispatch` runs tagpr even with
+    nothing to release, unless a newer commit was pushed while it waited.
   - A label changed on a merged pull request (one listed in `minorLabels`, say) does not
     start it. Start `tagpr.yml` by hand then: `gh workflow run tagpr.yml`.
-  - The rebuild queues behind a merge run like any other run. A label changed while a
-    merge run waits can replace that run (the same as a push); the next run re-runs it to
-    make the tag (see "A missed tag is made by re-running the run of its merge").
+  - The rebuild queues behind a merge run like any other run, and does not replace it.
   - If the repository pins its actions with `actions.lock`, run `gh actions-lock` after
     adding the file. It adds an empty entry for `tagpr-label.yml`; without it,
     `gh actions-lock --verify` fails with "Not pinned".
@@ -306,8 +305,8 @@ jobs:
   that writes `CHANGELOG.md` gets a new one.
 - **A successful run marks ready only the release pull request it rebuilt, and closes the
   others.** tagpr looks only at the branch `tagpr-from-v<latest tag>`, so once a tag is made,
-  an older release pull request (say, the draft left behind when the run of a merge was
-  cancelled) is never rebuilt again. The run closes it with a comment and keeps its branch.
+  an older release pull request (say, the draft left behind when a push got ahead of the
+  run of a merge) is never rebuilt again. The run closes it with a comment and keeps its branch.
   Do not reopen and merge it. Only a run that rebuilt the release pull request does this:
   a run that makes a tag, or one that fails, leaves the old one open until the next
   successful run on a push to the release branch. Only pull requests with the label `tagpr`
@@ -317,21 +316,23 @@ jobs:
   an annotated tag on the same commit before starting `release-workflow`. To get the commit
   from the tag, use `$TAG^{commit}` (or follow the tag object in the API), not `$TAG` alone.
   If that step fails, the tag stays lightweight and `release-workflow` is not started.
-- **A missed tag is made by re-running the run of its merge.** When the run of a merge is
-  cancelled (a push came while it waited), the version has a section in `CHANGELOG.md` but
-  no tag. Before tagpr, each run looks for the oldest such version (`missed-tags.mjs`) and
-  the merge commit of its release pull request between the latest tag and the run's
-  commit: merged, labelled `tagpr`, from a `tagpr-from-v` branch, with that version as the
-  newest section of its `CHANGELOG.md`. If the tagpr job of the push run on that commit
-  was cancelled, it re-runs that run's cancelled and failed jobs, the same as doing it by
-  hand: tagpr makes the tag, and the rest of the run (the annotated tag, the `tag` output,
-  `release-workflow`) goes as usual. The run that asked for it does not run tagpr: it waits
-  for the re-run to finish, and starts `tagpr.yml` again on the release branch, which picks
-  up the next missing tag or rebuilds the release pull request. The release was decided
-  when the pull request was merged, so nobody is asked again. A merge whose tagpr job
-  failed is not re-run (fix the cause first). When the merge or its run cannot be found,
-  only a warning is given and tagpr runs; if the tag is still missing, it fails as above.
-  A repository with no version tag yet is left to tagpr, which tags its first merge.
+- **Runs wait in a queue, and none is cancelled by a later push** (`queue: max`, up to 100),
+  so the run of a merge always gets to make its tag. GitHub does not promise the order: two
+  pushes a few seconds apart can swap.
+  - **A run whose commit is no longer the tip of the branch does not run tagpr**, unless its
+    `CHANGELOG.md` has a section newer than the latest tag (the run of a merge). It passes
+    with a notice, and the run of the newer commit rebuilds the release pull request. Run on
+    an old commit, tagpr can make a release pull request that undoes the newer push. A newer
+    commit that starts no run (`[skip ci]`, or a push with `GITHUB_TOKEN`) leaves the
+    release pull request as it is until the next push; start `tagpr.yml` by hand to rebuild it.
+  - When a push gets ahead of the run of a merge, its run fails, because the tag is not
+    there yet, and turns the release pull request into a draft. The run of the merge then
+    makes the tag and starts `tagpr.yml` again on the release branch, because the branch has
+    moved on. The failed run needs nothing. If starting `tagpr.yml` fails, the run of the
+    merge still passes, with the "Rebuild the next release pull request" job marked as
+    failed; start `tagpr.yml` by hand.
+  - A run of a merge that is cancelled by hand is not started again. The next run fails as
+    above; re-run the run of the merge.
 - **When the run of a merge made the tag but failed after it, re-run that run.** This covers
   a failed step that makes the tag annotated, and a failed start of `release-workflow`.
   tagpr accepts a tag that already points at the merged commit, and outputs it again, so the
@@ -380,7 +381,7 @@ example: `tagpr.yml` starts `publish.yml` with `workflow_dispatch` on the new ta
 For a repository that keeps its version only in tags (Go, for example), set
 `versionFile = -` and `postVersionCommand = node scripts/tagpr/release-prepare.mjs --changelog-only`.
 [notify-slack's workflows](https://github.com/kan/notify-slack/tree/main/.github/workflows)
-are a complete example with GoReleaser.
+are a complete example.
 
 For a Tauri app, list every file that holds the version, and let `--cargo` bring
 `Cargo.lock` along (drop `--changelog-only` when `package.json` is in the list too):
@@ -505,7 +506,8 @@ jobs:
 ### The CPAN publish workflow
 
 `.github/workflows/publish-cpan.yml` here is a reusable workflow that uploads a version tag
-of a Perl module made with Minilla to PAUSE and then creates its GitHub release. Call it
+of a Perl module made with Minilla to PAUSE, with a build provenance attestation, and then
+creates its GitHub release. Call it
 from the workflow that `tagpr.yml` starts as `release-workflow`:
 
 ```yaml
@@ -522,26 +524,55 @@ jobs:
   publish:
     uses: kan/tagpr-scripts/.github/workflows/publish-cpan.yml@<commit SHA>
     permissions:
-      contents: write  # read the repository, create the release
+      contents: write           # read the repository, create the release
+      id-token: write           # Sigstore signing certificate for the attestation
+      attestations: write       # store the build provenance attestation
+      artifact-metadata: write  # storage record for the attested tarball
     secrets: inherit
     with:
       cpanm-modules: Module::Build::Tiny
 ```
 
+- **Give all four permissions.** With one missing, GitHub refuses the whole workflow file
+  and no job starts. The file that counts is the one at the tag, so fixing it on the
+  release branch does not help a tag that is already made.
 - **Call it by the same commit SHA as `tagpr.yml` and `scripts/tagpr/`.**
   `verify-subtree.mjs` checks this line too.
-- **Keep `PAUSE_USER` and `PAUSE_PASSWORD` in an environment named `cpan` of the calling
-  repository**, not in its repository secrets, so that only the `upload` job reads them.
+- **Keep `PAUSE_TOKEN`, an API token of PAUSE, in an environment named `cpan` of the calling
+  repository**, not in its repository secrets, so that only the `upload` job reads it.
   The `environment: cpan` of that job is the calling repository's. Pass
   `secrets: inherit` too; whether the job sees the environment's secrets without it has
   not been tried. Limit which refs may deploy to the environment (tags `v*`).
+  - Make the token at <https://pause.perl.org/pause/authenquery?ACTION=new_token>, and leave
+    "IP Ranges" empty (the runners' addresses change). PAUSE shows the token once, as
+    `<PAUSE ID>:<token ID>:<value>`; set all of it:
+    `gh secret set PAUSE_TOKEN --env cpan --repo <owner>/<repo>`. It can only upload.
+  - **A token lasts 180 days at most, and cannot be extended.** With an expired one, `upload`
+    fails with `Invalid token`, and nothing is sent. Make a new token, set it, and re-run
+    the job: `gh run rerun <run ID> --failed`.
+  - Without `PAUSE_TOKEN`, `upload` sends with the account's password, from `PAUSE_USER` and
+    `PAUSE_PASSWORD` in the same environment. This is for the move to tokens only, and will
+    be removed. Delete the two once a release has gone out with the token.
 - **Keep the `concurrency` in the calling workflow**, one run per tag that is never
   cancelled: stopped after the upload, a version would be on CPAN with no release. This
   workflow has none of its own, so the two do not deadlock.
 - The jobs are split by what they may do. Dependency code (Minilla, the modules from
-  CPAN, the tests) runs only in `build`, which can write nothing. `upload` has no
-  permissions and no checkout, and sends the tarball from `build` to PAUSE with curl;
-  `release` (`contents: write`) only makes the release.
+  CPAN, the tests) runs only in `build`, which can write nothing. `attest` signs the
+  tarball from `build` and does nothing else; when it fails, nothing is sent to PAUSE.
+  `upload` has no permissions and no checkout, and sends the tarball to PAUSE with curl;
+  `release` (`contents: write`) only makes the release, with the tarball attached.
+- **The tarball has a build provenance attestation, signed by `publish-cpan.yml`.** It tells
+  which repository, commit and workflow made the tarball, from CPAN or from the GitHub
+  release alike (they are the same file). `gh attestation verify` accepts it only with
+  `--signer-workflow` or `--signer-repo`, because a reusable workflow signed it:
+
+  ```bash
+  gh attestation verify <tarball> --repo <owner>/<repo> \
+    --signer-workflow kan/tagpr-scripts/.github/workflows/publish-cpan.yml
+  ```
+
+  It does not tell that the dependencies were sound: code that runs in `build` can change
+  the tarball before it is signed. Versions released before this was added have none.
 - **An upload cannot be taken back**: PAUSE never takes the same file name twice, so a
   version that went out broken needs a new version. `build` checks all it can first.
 - `build` runs only on a `refs/tags/v*` ref. Before anything from CPAN is installed, it
@@ -551,18 +582,59 @@ jobs:
   section of `CHANGELOG.md`. A prerelease tag (`vX.Y.Z-rc.1`) fails: it is not a Perl
   version. `.tagpr` must have a `versionFile` (the module's `.pm` and `META.json`), or
   the run fails there.
-- The tarball is made with `minil dist --no-test` (the tests ran before it), named from
-  `name` of `META.json` and the version, and must not hold `scripts/tagpr/`: put
+- The tarball is made with `minil dist --no-test --skip-prepare` (the tests ran before it),
+  named from `name` of `META.json` and the version, and must not hold `scripts/tagpr/`: put
   `"^scripts/"` in `exclude_match` of `[FileGatherer]` in `minil.toml`.
+- **The committed `README.md`, `META.json` and `Build.PL` go out as they are**
+  (`--skip-prepare`; Minilla only fills in `provides` and `release_status` of `META.json`).
+  Nothing makes them again at the release, so check in the CI of pull requests that they are
+  up to date, and that the tarball can be made. In a `perl` container, from the root:
+
+  ```yaml
+  # The whole history: Minilla reads `git log`.
+  - uses: actions/checkout@v7.0.1
+    with:
+      fetch-depth: 0
+      persist-credentials: false
+  - name: Configure git
+    run: git config --system --add safe.directory '*'
+  - name: Install Minilla
+    run: |
+      cpanm --quiet --notest --with-develop --installdeps --cpanfile minilla.cpanfile ./scripts/tagpr
+      cpanm --quiet --notest Module::Build::Tiny
+  - name: Build the tarball
+    run: minil dist --no-test --skip-prepare
+  - name: Check the files made by Minilla
+    run: perl scripts/tagpr/verify-minil.pl
+  ```
+
+  `verify-minil.pl` runs `minil build` and fails with a diff when a file changes. The fix is
+  to run `minil build` and commit the result. It does not compare three fields of
+  `META.json` that change with no change to the sources: `generated_by`,
+  `x_serialization_backend` and `x_contributors`. A new contributor is therefore listed on
+  CPAN only from the next time somebody commits the result of `minil build`.
+- **`minilla.cpanfile` here sets the version of Minilla**, for the release and for that job.
+  `--cpanfile` takes the name as seen from `./scripts/tagpr`, not from the root.
+  `--with-develop` adds the `markdown_maker` (Pod::Markdown::Github), which only making the
+  files again needs.
 - "Re-run all jobs" of a finished run stops at the check for a release. When only
   `release` fails, re-run it alone: `gh run rerun <run ID> --failed`.
+- When `upload` fails with 409, PAUSE already has a file of that name. If an earlier attempt
+  for the same tag sent it (its answer was lost, say), the version is out, and only the
+  release is missing. Create it by hand at the tag, with the tarball that is on CPAN (one
+  made again by "Re-run all jobs" can differ from it):
+
+  ```bash
+  curl -fLO https://cpan.metacpan.org/authors/id/<P>/<PA>/<PAUSE ID>/<tarball>
+  node scripts/tagpr/release-notes.mjs vX.Y.Z > /tmp/notes.md
+  gh release create vX.Y.Z <tarball> --title vX.Y.Z --verify-tag --notes-file /tmp/notes.md
+  ```
 - The release's title is the tag (`vX.Y.Z`), and its text is the tag's section of
   `CHANGELOG.md`.
 - Inputs:
   - `test`: the commands to run after the dependencies are installed, with bash, from the
     root (default `prove -lr t`).
-  - `cpanm-modules`: modules to install besides Minilla and Pod::Markdown::Github,
-    separated by spaces (`Module::Build::Tiny` when `module_maker` of `minil.toml` is
+  - `cpanm-modules`: modules to install besides Minilla, separated by spaces (`Module::Build::Tiny` when `module_maker` of `minil.toml` is
     `ModuleBuildTiny`).
   - `perl-version`: given to actions-setup-perl (default `5.44`).
   - `timeout-minutes`: for the `build` job (default 30).
@@ -572,7 +644,8 @@ jobs:
 ### The Go release workflows
 
 `.github/workflows/build-go.yml` and `.github/workflows/release-go.yml` here are two
-reusable workflows for a Go repository that releases with GoReleaser. `build-go.yml` checks
+reusable workflows for a Go repository that releases with GoReleaser or
+[goxz](https://github.com/Songmu/goxz). `build-go.yml` checks
 a version tag, builds the archives and attests them; `release-go.yml` makes the GitHub
 release from them. They are two so that a job of the repository's own can go before,
 between or after them (roji pushes a Docker image between them and updates a Homebrew
@@ -606,12 +679,39 @@ jobs:
 ```
 
 - **The repository follows these conventions.** At the root: `go.mod`, `CHANGELOG.md`,
-  `CREDITS` (commit the first one by hand) and the GoReleaser config, with
-  `checksum.name_template: checksums.txt` (GoReleaser's default name has the project and
-  the version in it). GoReleaser and gocredits are `tool`s of
+  and `CREDITS` (commit the first one by hand; the tagpr workflow's `go-credits` makes it
+  from then on). The builder (GoReleaser or goxz) and gocredits are `tool`s of
   `tools/release/go.mod`, a module of their own (in the root `go.mod`, minimal version
   selection could let their dependencies raise the versions linked into the binary).
-  `CREDITS` is made by the tagpr workflow's `go-credits`.
+- **The builder is goxz when `tools/release/goxz.args` exists, and GoReleaser otherwise.**
+  GoReleaser needs its config at the root, with `checksum.name_template: checksums.txt`
+  (its default name has the project and the version in it). Having both files is an error.
+- **With goxz, each line of `tools/release/goxz.args` is the arguments of one run**, and one
+  run makes one kind of archive. Separate the arguments with spaces; there is no quoting.
+  Put the flags first, then each package as `.` or `./path` (no `./...`). Empty lines and lines that start with `#` are skipped:
+
+  ```
+  # server
+  -n hokora -os linux -arch amd64,arm64 -include NOTICE,docs/OPERATIONS.md .
+  # client
+  -n hokora-client -os linux -arch amd64,arm64 -include NOTICE ./cmd/hokora-client
+  ```
+
+  `scripts/tagpr/build-goxz.sh vX.Y.Z` runs them with `CGO_ENABLED=0` and
+  `-build-ldflags '-s -w'`, and makes `dist/checksums.txt` for all the archives. It sets
+  `-pv`, `-d` and `-checksum`, so a line cannot; `-C` and `-o` are refused too. Put `dist/`
+  in `.gitignore`.
+  - goxz decides the shape of the archives: the files are in a directory
+    `<name>_<version>_<os>_<arch>/`, macOS gets a zip, and `README`, `LICENSE`, `CREDITS`
+    and `CHANGELOG` at the root always go in. A binary is named after the directory of its
+    package, so for `.` it takes the name of the checkout's directory.
+  - **Run the script in the CI of pull requests too**, with any version. It is the only
+    check of the file before a tag, and builds everything as the release does:
+
+    ```yaml
+    - name: Build the release archives
+      run: bash scripts/tagpr/build-goxz.sh v0.0.0
+    ```
 - **Call both by the same commit SHA as `tagpr.yml` and `scripts/tagpr/`.**
   `verify-subtree.mjs` checks these lines too.
 - **Keep the `concurrency` in the calling workflow**, one run per tag that is never
@@ -626,7 +726,8 @@ jobs:
   - `build` checks that the running Go is the `toolchain` line of `go.mod` (or its `go`
     line when there is none; a `go` line of `X.Y` needs a `toolchain` line), runs
     `goreleaser release --clean --skip=publish` from `tools/release/go.mod` with no token
-    and `GORELEASER_CURRENT_TAG` set to the tag, and attests every archive listed in
+    and `GORELEASER_CURRENT_TAG` set to the tag (or `build-goxz.sh`, and then checks that
+    the working tree is still what the tag holds), and attests every archive listed in
     `dist/checksums.txt`. It uploads those archives, `checksums.txt` and `extra-files` as
     the artifact `release-dist`, keeping their paths under `dist/`. Download it to `dist`
     in a job of your own to use them.
