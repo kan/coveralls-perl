@@ -18,8 +18,8 @@
    - 版の上がり方はラベルで決まる。`enhancement` の PR が入っていれば minor、それ以外は patch。
      変えたいときはリリース PR に `tagpr:minor` / `tagpr:major` を付ける。`tagpr-label.yml` が
      リリース PR を draft にして作り直し、ready に戻す。ready に戻るのを待ってからマージする
-   - マージの run が取り消されてタグが打たれなかったときは、次の tagpr の run がマージの run を
-     再実行してタグを打たせる。それでも打たれなかったときだけ、マージコミットの run を手で再実行する
+   - 後の push の run が先に走って赤くなっても、待っているマージの run がタグを打つ。マージコミットの
+     run が落ちたか、手で取り消されたときだけ、その run を手で再実行する（自動では再実行されない）
 4. マージすると、tagpr がタグ（`vX.Y.Z`）を打ち、`publish.yml` が起動する。`publish.yml` は
    テストして tarball を作り、attestation を付けて PAUSE へアップロードしてから、tarball を添付した
    GitHub Release を作る
